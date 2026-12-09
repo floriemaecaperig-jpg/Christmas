@@ -1,0 +1,332 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>ASCII Christmas Tree</title>
+<style>
+  html,body{margin:0;height:100%;background:#02030a;overflow:hidden;touch-action:manipulation;-webkit-user-select:none;user-select:none}
+  canvas{display:block;width:100vw;height:100vh}
+  #hint{position:fixed;right:14px;bottom:calc(12px + env(safe-area-inset-bottom,0px));font:12px 'Courier New',monospace;
+        color:#ffe9a8;opacity:.3;pointer-events:none;letter-spacing:.04em}
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hint">&#8635; tap / click / R replay &nbsp;&middot;&nbsp; hold / Space for magic &#10024;</div>
+<script>
+// ====================== CONFIG: tweak freely ======================
+const CONFIG = {
+  seed: 20261225,
+  // timing (seconds)
+  blankTime: 0.5,        // blank dark screen before anything happens
+  buildTime: 8.0,        // total time for the tree body to finish building (incl. fade-in)
+  presentGap: 0.7,       // delay between each present appearing
+  starDelay: 0.9,        // pause after last present before the star starts
+  flashDelay: 0.9,       // star draws, then bursts this long after it starts
+  flashDecay: 2.2,       // higher = shorter burst
+  // motion
+  rotationSpeed: 0.5,    // rad/s while building
+  rotationSettled: 0.28, // rad/s once finished
+  // surprise effects
+  effects: {
+    snow: true, snowCount: 110,                 // gentle ASCII snowfall after the finale
+    fireworks: true, fireworkEvery: [2.5, 4.5], // seconds between random fireworks
+    shootingStars: true, shootingEvery: [3, 6], // seconds between shooting stars
+    lightWave: true, waveEvery: 7               // seconds between glowing waves up the tree
+  },
+  // tree size & camera
+  treeHeight: 10, treeRadius: 3.6, tiers: 7,
+  tilt: 0.2, camera: 30, fontScale: 0.25,
+  // particle density (multiplied by densityScale)
+  densityScale: 1,
+  count: { foliage: 5200, garlandStrands: 3, garlandPoints: 520, ornaments: 58, lights: 110,
+           glitters: 260, presents: 5 },
+  // characters
+  chars: {
+    foliageDark: ".-~:", foliageMid: "+*=~", foliageHi: "%&#@x",
+    garland: "*+o*#=", light: "*o+", trunk: "#%&#", box: "#%&@#=", ribbon: "*+#*=", glitter: "+.*.+·."
+  },
+  // colors [r,g,b]
+  colors: {
+    bg: "#03040a",
+    greens: [[22,110,30],[35,150,45],[20,95,55],[50,175,60]],
+    greenTip: [150,215,70],
+    trunk: [125,78,38],
+    gold: [255,200,70], garlandGold: [255,195,60],
+    ornaments: [[225,28,40],[225,28,40],[225,28,40],[255,205,70],[235,235,255]],
+    lights: [[255,225,140],[255,250,235],[255,150,170],[255,190,60]],
+    star: [255,208,80], flash: [255,252,230],
+    glitterWhite: [255,255,255], glitterGold: [255,226,150],
+    presents: [
+      {box:[205,30,45],  rib:[255,205,80]},
+      {box:[40,110,220], rib:[235,240,255]},
+      {box:[130,55,190], rib:[255,205,80]},
+      {box:[30,160,120], rib:[240,60,70]},
+      {box:[235,140,40], rib:[250,250,255]}
+    ]
+  }
+};
+// ==================================================================
+
+(() => {
+"use strict";
+const C = CONFIG, CL = C.colors, CH = C.chars;
+const cv = document.getElementById("c"), ctx = cv.getContext("2d");
+const rand = (a => () => { a|=0; a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; })(C.seed);
+const pick = s => s[Math.floor(rand()*s.length)];
+const pickA = a => a[Math.floor(rand()*a.length)];
+const hash2 = (a,b) => (((a*73856093)^(b*19349663))>>>0)/4294967296;
+const clamp = (v,a,b) => v<a?a:v>b?b:v;
+const smooth = x => { x=clamp(x,0,1); return x*x*(3-2*x); };
+const N_ = n => Math.max(1, Math.round(n*C.densityScale));
+
+// ---------- timeline ----------
+const H = C.treeHeight, TR = C.treeRadius, CY = H*0.56, TILT = C.tilt, CAM = C.camera;
+const BLANK = C.blankTime, SPAN = Math.max(1, C.buildTime-1.6);
+const NPRES = Math.min(C.count.presents, CL.presents.length);
+const PRES0 = BLANK + C.buildTime + 0.1;
+const STAR0 = PRES0 + (NPRES-1)*C.presentGap + 0.7 + C.starDelay;
+const FLASH = STAR0 + C.flashDelay;
+
+// ---------- scene ----------
+const P = [];
+const add = (x,y,z,ch,col,k,t0,sz,amp,sp,grp) =>
+  P.push({x,y,z,ch,r:col[0]*k,g:col[1]*k,b:col[2]*k,t0,sz,ph:rand()*6.283,sp,amp,grp});
+const treeR = y => { const u=clamp((y-0.9)/(H-0.9),0,1), f=(u*C.tiers)%1; return TR*Math.pow(1-u,0.95)*(1-0.38*f)+0.05; };
+const treeT0 = (y,a) => BLANK + (y/H)*SPAN + hash2(Math.floor((a+3.1416)/(Math.PI/5)),Math.floor(y/0.9)) + rand()*0.2;
+
+for (let i=0;i<N_(260);i++){           // trunk
+  const y=rand()*1.5, a=rand()*6.283, r=0.45*Math.sqrt(rand())+0.05;
+  add(Math.cos(a)*r,y,Math.sin(a)*r,pick(CH.trunk),CL.trunk,0.7+rand()*0.5,treeT0(y*0.6,a)-0.1,1,0.04,1.2,1);
+}
+for (let i=0;i<N_(C.count.foliage);i++){  // foliage shell
+  const u=1-Math.sqrt(rand()), y=0.9+u*(H-0.9), a=rand()*6.283, R=treeR(y);
+  const shade=Math.pow(rand(),0.4), v=rand()*0.5+shade*0.7;
+  const ch = v<0.3?pick(CH.foliageDark): v<0.55?pick(CH.foliageMid): pick(CH.foliageHi);
+  const col = rand()<0.07 ? CL.greenTip : pickA(CL.greens);
+  add(Math.cos(a)*R*shade,y,Math.sin(a)*R*shade,ch,col,(0.45+0.65*shade)*(0.85+rand()*0.3),treeT0(y,a),1,0.08,0.8+rand()*1.5,0);
+}
+for (let gi=0;gi<C.count.garlandStrands;gi++){  // golden garlands
+  const turns=5.5+gi*0.7, off=gi*6.283/C.count.garlandStrands, n=N_(C.count.garlandPoints);
+  for (let i=0;i<n;i++){
+    const s=i/n, y=1.1+s*(H-1.9), a=off+s*turns*6.283, R=treeR(y)*1.04+0.04;
+    add(Math.cos(a)*R,y+(rand()-.5)*0.08,Math.sin(a)*R,pick(CH.garland),CL.garlandGold,0.8+rand()*0.4,treeT0(y,a)+0.1,1.05,0.2,1.5+rand()*2,2);
+  }
+}
+for (let i=0;i<N_(C.count.ornaments);i++){     // ornaments
+  const y=1.3+rand()*(H-2.6), a=rand()*6.283, R=treeR(y)*1.02+0.06;
+  add(Math.cos(a)*R,y,Math.sin(a)*R,"@",pickA(CL.ornaments),1,treeT0(y,a)+0.25,1.7,0.22,1+rand()*1.2,3);
+}
+for (let i=0;i<N_(C.count.lights);i++){        // twinkling lights
+  const y=1.2+rand()*(H-1.8), a=rand()*6.283, R=treeR(y)*(0.7+rand()*0.35);
+  add(Math.cos(a)*R,y,Math.sin(a)*R,pick(CH.light),pickA(CL.lights),1,treeT0(y,a)+0.3,1.2,0.5,2+rand()*3,4);
+}
+
+// presents (boxes + ribbons + bows, all made of characters)
+const DIMS=[[1.7,1.2,1.5],[1.2,1.7,1.2],[1.9,1.0,1.4],[1.3,1.3,1.3],[1.6,0.9,1.2]];
+for (let i=0;i<NPRES;i++){
+  const pc=CL.presents[i], d=DIMS[i%DIMS.length], [w,h]=d;
+  const ang=0.55+i*6.283/NPRES+(rand()-.5)*0.2, rad=TR*(1.08+rand()*0.12), yaw=(rand()-.5)*2.4;
+  const cx=Math.cos(ang)*rad, cz=Math.sin(ang)*rad, cs=Math.cos(yaw), sn=Math.sin(yaw), rw=0.13, t00=PRES0+i*C.presentGap;
+  const put=(p,ch,col,tone,sz,amp)=>{
+    const x=cs*p[0]+sn*p[2], z=-sn*p[0]+cs*p[2];
+    add(cx+x,p[1],cz+z,ch,col,tone*(0.85+rand()*0.3),t00+(p[1]/(h+0.4))*0.35+rand()*0.15,sz,amp,1+rand()*2,5);
+  };
+  for (let ax=0;ax<3;ax++) for (let sg=-1;sg<=1;sg+=2){
+    if (ax===1&&sg<0) continue;
+    const o=[(ax+1)%3,(ax+2)%3], n=Math.ceil(d[o[0]]*d[o[1]]*34*C.densityScale);
+    const tone=(ax===1?1:ax===0?0.85:0.65)*(sg>0?1:0.9);
+    for (let k=0;k<n;k++){
+      const p=[0,0,0]; p[ax]=sg*d[ax]/2; p[o[0]]=(rand()-.5)*d[o[0]]; p[o[1]]=(rand()-.5)*d[o[1]];
+      const rb = ax===1 ? (Math.abs(p[0])<rw||Math.abs(p[2])<rw) : ax===0 ? Math.abs(p[2])<rw : Math.abs(p[0])<rw;
+      p[1]+=h/2;
+      rb ? put(p,pick(CH.ribbon),pc.rib,Math.min(1.1,tone+0.15),1.05,0.15) : put(p,pick(CH.box),pc.box,tone,1,0.05);
+    }
+  }
+  for (let sg=-1;sg<=1;sg+=2) for (let j=0;j<16;j++){   // bow loops
+    const th=j/16*6.283;
+    put([sg*(0.24+0.2*Math.cos(th)),h+0.16+0.15*Math.sin(th),0.05*(rand()-.5)],pick("o@*"),pc.rib,1.05,1.05,0.15);
+  }
+  for (let j=0;j<6;j++) put([(rand()-.5)*0.12,h+0.12+rand()*0.08,(rand()-.5)*0.12],"@",pc.rib,1.1,1.2,0.15);
+}
+
+// star
+const STAR_Y = H+0.72, verts=[];
+for (let k=0;k<10;k++){ const a=Math.PI/2+k*Math.PI/5, r=k%2?0.4:0.95; verts.push([Math.cos(a)*r,Math.sin(a)*r]); }
+const inside=(x,y)=>{ let c=false; for(let i=0,j=9;i<10;j=i++){ const [xi,yi]=verts[i],[xj,yj]=verts[j];
+  if(((yi>y)!==(yj>y))&&x<(xj-xi)*(y-yi)/(yj-yi)+xi) c=!c; } return c; };
+for (let n=0;n<300;){
+  const x=(rand()-.5)*1.9, y=(rand()-.5)*1.9; if(!inside(x,y)) continue; n++;
+  add(x,STAR_Y+y,(rand()-.5)*0.5,pick("#@*#"),CL.star,0.9+rand()*0.2,STAR0+Math.hypot(x,y)*0.5+rand()*0.15,1.35,0.08,2,6);
+}
+for (let i=0;i<10;i++){ const a=verts[i], b=verts[(i+1)%10];
+  for (let j=0;j<14;j++){ const f=j/14;
+    add(a[0]+(b[0]-a[0])*f,STAR_Y+a[1]+(b[1]-a[1])*f,(rand()-.5)*0.5,pick("*+#"),CL.star,1.08,STAR0+0.2+rand()*0.3,1.3,0.1,2,6); } }
+
+// glitters & sparkles
+const glitters=[]; for(let i=0;i<N_(C.count.glitters);i++) glitters.push({x:rand(),y:rand(),ch:pick(CH.glitter),sz:0.5+rand()*0.9,ph:rand()*6.283,sp:0.6+rand()*1.6,d:rand()*1.5,gold:rand()<0.3});
+const sparks=[]; for(let i=0;i<16;i++) sparks.push({a:rand()*6.283,v:0.8+rand()*1.6,ch:pick("*+*.-"),d:rand()*0.4});
+
+// ---------- rendering ----------
+let W=0,Hh=0,unit=10;
+function resize(){
+  const dpr=Math.min(window.devicePixelRatio||1,2);
+  W=innerWidth; Hh=innerHeight; cv.width=W*dpr; cv.height=Hh*dpr;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  unit=Math.min(W/(2*TR+7), Hh/(H+4.6));
+}
+addEventListener("resize",resize); resize();
+
+let t0=performance.now(), last=t0, angle=0;
+// ---------- surprise effects ----------
+const E=C.effects, rr=a=>a[0]+Math.random()*(a[1]-a[0]), nowT=()=>(performance.now()-t0)/1000;
+const FWC=[...CL.lights,CL.gold,[255,70,80],[120,200,255],[200,140,255],[120,255,170]];
+const fx={rockets:[],bursts:[],shots:[],nextFw:0,nextShot:0,waveT:-99,waveNext:0,magicT:-99};
+const flakes=[]; for(let i=0;i<E.snowCount;i++) flakes.push({x:Math.random(),y:Math.random(),sp:0.03+Math.random()*0.07,ph:Math.random()*6.283,sz:0.5+Math.random()*0.9,ch:".*+·.".charAt(Math.floor(Math.random()*5))});
+function resetFx(){
+  fx.rockets.length=fx.bursts.length=fx.shots.length=0;
+  fx.nextFw=FLASH+2.2; fx.nextShot=BLANK+2.5; fx.waveT=-99; fx.magicT=-99;
+  fx.waveNext=E.lightWave?FLASH+1.5:Infinity;
+}
+const launch=t=>fx.rockets.push({x:W*(0.1+0.8*Math.random()),y0:Hh,y1:Hh*(0.1+0.35*Math.random()),t,col:FWC[Math.floor(Math.random()*FWC.length)]});
+const shoot=t=>{ const d=Math.random()<0.5?1:-1; fx.shots.push({x:W*(d>0?Math.random()*0.6:0.4+Math.random()*0.6),y:Hh*Math.random()*0.35,vx:d*unit*24,vy:unit*10,t}); };
+function burst(r,t){
+  const n=64, ch="*+o.=#";
+  for(let i=0;i<n;i++){
+    const a=i/n*6.283, sp=unit*(3.5+(i%2)*2.4)*(0.9+Math.random()*0.2);
+    fx.bursts.push({born:t,x:r.x,y:r.y1,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,ch:ch.charAt(Math.floor(Math.random()*ch.length)),col:i%3?r.col:[255,255,255]});
+  }
+}
+function magic(){ const t=nowT(); if(t<FLASH) return;
+  fx.waveT=t; fx.magicT=t; shoot(t); shoot(t+0.2); for(let i=0;i<4;i++) launch(t+i*0.3); }
+function drawFx(t){
+  if(E.snow){ const sa=smooth((t-FLASH-0.5)/2.5);
+    if(sa>0) for(const f of flakes){
+      const y=((f.y+t*f.sp)%1)*(Hh+20)-10, x=(f.x+Math.sin(t*0.6+f.ph)*0.02)*W;
+      setFont(Math.round(unit*0.3*f.sz)); ctx.fillStyle=`rgba(235,240,255,${sa*(0.25+0.45*f.sz/1.4)})`; ctx.fillText(f.ch,x,y); } }
+  if(t>=FLASH+2.2){ if(E.fireworks&&t>=fx.nextFw){ launch(t); fx.nextFw=t+rr(E.fireworkEvery); } }
+  if(E.shootingStars&&t>=fx.nextShot){ shoot(t); fx.nextShot=t+rr(E.shootingEvery); }
+  for(let i=fx.rockets.length-1;i>=0;i--){
+    const r=fx.rockets[i], a=(t-r.t)/0.7; if(a<0) continue;
+    if(a>=1){ burst(r,t); fx.rockets.splice(i,1); continue; }
+    const y=r.y0+(r.y1-r.y0)*(1-(1-a)*(1-a)); setFont(Math.round(unit*0.34));
+    for(let j=0;j<7;j++){ ctx.fillStyle=rgba(r.col,0.85*(1-j/7)); ctx.fillText(j?".":"^",r.x+(Math.random()-.5)*2,y+j*unit*0.34); }
+  }
+  for(let i=fx.bursts.length-1;i>=0;i--){
+    const b=fx.bursts[i], ag=t-b.born; if(ag>1.9){ fx.bursts.splice(i,1); continue; }
+    const x=b.x+b.vx*ag*(1-ag*0.18), y=b.y+b.vy*ag*(1-ag*0.18)+unit*3*ag*ag*0.5, al=Math.pow(1-ag/1.9,1.3);
+    setFont(Math.round(unit*(ag>1.2?0.26:0.36))); ctx.fillStyle=rgba(b.col,al*(0.6+0.4*Math.sin(ag*30+b.vx)));
+    ctx.fillText(ag>1.2?".":b.ch,x,y);
+  }
+  for(let i=fx.shots.length-1;i>=0;i--){
+    const s=fx.shots[i], ag=t-s.t; if(ag>1.2){ fx.shots.splice(i,1); continue; } if(ag<0) continue;
+    const hx=s.x+s.vx*ag, hy=s.y+s.vy*ag, fade=Math.min(1,(1.2-ag)*2);
+    for(let j=0;j<16;j++){ setFont(Math.round(unit*(j?0.3:0.42)));
+      ctx.fillStyle=`rgba(255,${245-j*4},${220-j*8},${fade*(1-j/16)})`;
+      ctx.fillText(j?(j%3?"-":"."):"*",hx-s.vx*j*0.013,hy-s.vy*j*0.013); }
+  }
+}
+const replay=()=>{ t0=performance.now(); last=t0; angle=0; resetFx(); };
+resetFx();
+let down=0;
+addEventListener("pointerdown",()=>{ down=performance.now(); });
+addEventListener("pointerup",()=>{ if(!down) return; const held=performance.now()-down; down=0; held<500?replay():magic(); });
+addEventListener("keydown",e=>{
+  if(e.key==="r"||e.key==="R") replay();
+  else if(e.key===" "){ e.preventDefault(); magic(); }
+});
+
+const N=P.length, Z=new Float32Array(N), SX=new Float32Array(N), SY=new Float32Array(N), SC=new Float32Array(N);
+const idx=new Uint32Array(N), AL=new Float32Array(N);
+const cT=Math.cos(TILT), sT=Math.sin(TILT), rgba=(c,a)=>`rgba(${c[0]},${c[1]},${c[2]},${a})`;
+let curFont="";
+const setFont=px=>{ const f=px+"px 'Courier New',Menlo,monospace"; if(f!==curFont){ ctx.font=f; curFont=f; } };
+
+function frame(now){
+  const t=(now-t0)/1000, dt=Math.min(0.05,(now-last)/1000); last=now;
+  ctx.fillStyle=CL.bg; ctx.fillRect(0,0,W,Hh);
+  ctx.textAlign="center"; ctx.textBaseline="middle"; curFont="";
+
+  if(t>=fx.waveNext){ fx.waveT=fx.waveNext; fx.waveNext+=E.waveEvery; }
+  const wa=t-fx.waveT, waveY=(wa>=0&&wa<1.8)?-1+wa/1.8*(H+3):-99, mg=t-fx.magicT;
+  const ramp=smooth((t-BLANK)/1.2);
+  const speed=C.rotationSpeed+(C.rotationSettled-C.rotationSpeed)*smooth((t-PRES0)/3.5);
+  if (t>BLANK) angle+=dt*speed*ramp;
+  const ca=Math.cos(angle), sa=Math.sin(angle), cx=W/2, cy=Hh/2+unit*0.15;
+
+  for (const g of glitters){      // background glitter
+    const a=smooth((t-BLANK-g.d)/1.2); if(a<=0) continue;
+    const tw=0.5+0.5*Math.sin(t*g.sp+g.ph);
+    setFont(Math.max(6,Math.round(unit*0.28*g.sz)));
+    ctx.fillStyle=rgba(g.gold?CL.glitterGold:CL.glitterWhite,a*(0.12+0.7*tw*tw));
+    ctx.fillText(g.ch,g.x*W,g.y*Hh);
+  }
+
+  const sy0=(STAR_Y-CY)*cT, sz0=-(STAR_Y-CY)*sT;
+  const starX=cx, starY=cy-sy0*unit*CAM/(CAM+sz0);
+  const age=t-FLASH;
+  const flash = age<0?0:Math.min(age/0.12,1)*Math.exp(-age*C.flashDecay);
+  const glow = 0.55*smooth((t-STAR0)/1.5)*(1+0.12*Math.sin(t*1.8))+flash*0.9;
+  if (glow>0.01){                  // warm pulsing glow
+    const rad=unit*(2.4+flash*3)*(1+0.05*Math.sin(t*1.8));
+    const gr=ctx.createRadialGradient(starX,starY,0,starX,starY,rad);
+    gr.addColorStop(0,`rgba(255,${215+40*flash|0},${110+120*flash|0},${Math.min(0.55,glow*0.35)})`);
+    gr.addColorStop(1,"rgba(255,200,90,0)");
+    ctx.fillStyle=gr; ctx.fillRect(starX-rad,starY-rad,rad*2,rad*2);
+  }
+
+  let m=0;
+  for (let i=0;i<N;i++){
+    const p=P[i], a=(t-p.t0)/0.4; if(a<=0) continue;
+    const py=p.y-CY, x1=p.x*ca+p.z*sa, z1=-p.x*sa+p.z*ca;
+    const y2=py*cT+z1*sT, z2=-py*sT+z1*cT, s=unit*CAM/(CAM+z2);
+    SX[i]=cx+x1*s; SY[i]=cy-y2*s; SC[i]=s/unit; Z[i]=z2; AL[i]=a>1?1:a; idx[m++]=i;
+  }
+  const order=idx.subarray(0,m); order.sort((a,b)=>Z[b]-Z[a]);
+
+  for (let n=0;n<m;n++){
+    const i=order[n], p=P[i], a=AL[i];
+    let dk=clamp(0.68-Z[i]*0.07,0.3,1.05), r=p.r, g=p.g, b=p.b;
+    if (p.grp===6){ dk=Math.max(dk,0.9); r+=(CL.flash[0]-r)*flash; g+=(CL.flash[1]-g)*flash; b+=(CL.flash[2]-b)*flash; }
+    if(mg>=0&&mg<4&&(p.grp===4||p.grp===3)){ const h=p.ph+t*3; r=140+115*Math.sin(h); g=140+115*Math.sin(h+2.1); b=140+115*Math.sin(h+4.2); }
+    const k=dk*(1+p.amp*Math.sin(t*p.sp+p.ph)); r*=k; g*=k; b*=k;
+    if(waveY>-5){ const d=Math.abs(p.y-waveY); if(d<1.3){ const bs=(1-d/1.3)*(p.grp>=2&&p.grp<=4?0.9:p.grp===0?0.4:0.2); r+=(255-r)*bs; g+=(235-g)*bs; b+=(170-b)*bs; } }
+    const w=(1-a)*0.7; r+=(255-r)*w; g+=(245-g)*w; b+=(200-b)*w;
+    setFont(Math.max(5,Math.round(unit*C.fontScale*SC[i]*p.sz*(0.6+0.4*a))));
+    ctx.fillStyle=`rgb(${r>255?255:r|0},${g>255?255:g|0},${b>255?255:b|0})`;
+    ctx.globalAlpha=a; ctx.fillText(p.ch,SX[i],SY[i]);
+  }
+  ctx.globalAlpha=1;
+
+  if (age>0){                      // long rays + sparkles in screen space
+    const env=flash, pulse=0.5+0.5*Math.sin(t*2.3);
+    const rayA=Math.min(1,env*1.1+0.22*pulse*smooth((age-0.8)/1.2));
+    const grow=Math.min(age/0.2,1)*(0.2+0.8*env)+0.18;
+    const step=unit*0.3, chs="-/|\\";
+    for (let k=0;k<16;k++){
+      const ang=k*Math.PI/8, dx=Math.cos(ang), dy=-Math.sin(ang);
+      const deg=((Math.round(ang*180/Math.PI)%180)+180)%180, ch=chs[Math.round(deg/45)%4];
+      const len=unit*(k%2?2.8:(k%4===0?6.5:4.6))*grow, steps=Math.floor(len/step);
+      for (let j=1;j<=steps;j++){
+        const f=j/steps; setFont(Math.round(unit*0.32*(1-f*0.45)));
+        ctx.fillStyle=`rgba(255,${240-50*f|0},${210-110*f|0},${rayA*(1-f)})`;
+        ctx.fillText(ch,starX+dx*j*step,starY+dy*j*step);
+      }
+    }
+    for (const s of sparks){
+      const ag=age-s.d; if(ag<=0||ag>1.7) continue;
+      const al=1-ag/1.7, d=ag*unit*s.v*2.4;
+      setFont(Math.round(unit*0.34*(1+al)));
+      ctx.fillStyle=`rgba(255,${235-30*(1-al)|0},180,${al})`;
+      ctx.fillText(s.ch,starX+Math.cos(s.a)*d,starY-Math.sin(s.a)*d);
+    }
+  }
+  drawFx(t);
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
